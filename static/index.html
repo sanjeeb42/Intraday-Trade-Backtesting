@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NSE Backtest Simulator — Top Gainers Red-Open</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-badge">NSE</div>
+        <div>
+          <h1>Top Gainers &rarr; Red-Open Backtester</h1>
+          <p class="subtitle">Simulate next-day gap-down continuation across NSE equities</p>
+        </div>
+      </div>
+      <div class="status-pill" id="datasetBadge">Ready</div>
+    </header>
+
+    <main class="layout">
+      <!-- Simulation Controls -->
+      <aside class="panel controls-panel">
+        <div class="panel-header">
+          <h2>Simulation Controls</h2>
+        </div>
+
+        <form id="simForm" class="sim-form">
+          <div class="field-group">
+            <label>Data Source</label>
+            <div class="segmented" id="modeToggle">
+              <button type="button" class="seg-btn active" data-mode="cached">Cached CSV</button>
+              <button type="button" class="seg-btn" data-mode="fetch">Fetch Fresh</button>
+            </div>
+          </div>
+
+          <div class="field-group" id="cachedGroup">
+            <label for="csvSelect">Dataset</label>
+            <select id="csvSelect" name="csv_file"></select>
+          </div>
+
+          <div class="field-group hidden" id="fetchGroup">
+            <label for="daysInput">Calendar Days Back (1–365)</label>
+            <input type="number" id="daysInput" name="days" min="1" max="365" value="30" />
+            <span class="hint">Fetches live NSE Bhavcopy &amp; saves to <code>data/</code>.</span>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="field-group">
+            <label for="targetMetricSelect">Target Evaluation Metric</label>
+            <select id="targetMetricSelect" name="target_price_type">
+              <option value="low">Intraday Low (LOW_PRICE)</option>
+              <option value="close">Close Price (CLOSE_PRICE)</option>
+            </select>
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="topNInput">Top Gainers (N)</label>
+              <input type="number" id="topNInput" name="top_n" min="1" max="200" value="20" />
+            </div>
+            <div class="field-group">
+              <label for="openDropInput">Min Red Open (%)</label>
+              <input type="number" id="openDropInput" name="min_open_drop" step="0.1" min="0" value="1.0" />
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field-group">
+              <label for="closeDropInput">Target Close Drop (%)</label>
+              <input type="number" id="closeDropInput" name="min_close_drop" step="0.1" min="0" value="3.0" />
+            </div>
+            <div class="field-group">
+              <label for="severeDropInput">Severe Close Drop (%)</label>
+              <input type="number" id="severeDropInput" name="severe_close_drop" step="0.1" min="0" value="4.0" />
+            </div>
+          </div>
+
+          <button type="submit" class="btn-primary" id="runBtn">
+            <span class="btn-text">Run Simulation</span>
+            <span class="spinner hidden" id="runSpinner"></span>
+          </button>
+
+          <div id="errorBanner" class="error-banner hidden"></div>
+        </form>
+      </aside>
+
+      <!-- Results Workspace -->
+      <section class="workspace">
+        <!-- KPI Cards -->
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <span class="kpi-label">Day Pairs Evaluated</span>
+            <span class="kpi-value" id="kpiPairs">—</span>
+            <span class="kpi-sub" id="kpiDaysSub">0 trading days</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label">Red-Open Setups</span>
+            <span class="kpi-value" id="kpiSetups">—</span>
+            <span class="kpi-sub" id="kpiAvgOpenSub">Avg open: —</span>
+          </div>
+          <div class="kpi-card accent-emerald">
+            <span class="kpi-label" id="kpiTargetLabel">Closed &le; -3.0%</span>
+            <span class="kpi-value" id="kpiTargetHits">—</span>
+            <span class="kpi-sub" id="kpiTargetRate">Hit rate: —</span>
+          </div>
+          <div class="kpi-card accent-amber">
+            <span class="kpi-label" id="kpiSevereLabel">Closed &le; -4.0%</span>
+            <span class="kpi-value" id="kpiSevereHits">—</span>
+            <span class="kpi-sub" id="kpiSevereRate">Hit rate: —</span>
+          </div>
+          <div class="kpi-card">
+            <span class="kpi-label" id="kpiAvgTargetLabel">Avg Next-Day Low</span>
+            <span class="kpi-value" id="kpiAvgClose">—</span>
+            <span class="kpi-sub" id="kpiAvgCloseSub">Avg close: —</span>
+          </div>
+        </div>
+
+        <!-- Charts Row -->
+        <div class="charts-grid">
+          <div class="panel chart-card">
+            <div class="panel-header">
+              <h3>Daily Setups vs Target Hits</h3>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="dailyChart"></canvas>
+            </div>
+          </div>
+          <div class="panel chart-card">
+            <div class="panel-header">
+              <h3>Outcome Breakdown</h3>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="outcomeChart"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- Data Tables -->
+        <div class="panel table-panel">
+          <div class="table-toolbar">
+            <div class="tabs">
+              <button type="button" class="tab-btn active" data-tab="trades">Qualified Trades</button>
+              <button type="button" class="tab-btn" data-tab="daily">Daily Breakdown</button>
+            </div>
+            <div class="table-actions" id="tradesActions">
+              <input type="text" id="symbolSearch" placeholder="Filter symbol..." />
+              <select id="outcomeFilter">
+                <option value="all">All Setups</option>
+                <option value="target">Hit Target (&le; -3%)</option>
+                <option value="severe">Hit Severe (&le; -4%)</option>
+                <option value="missed">Missed Target</option>
+              </select>
+              <button type="button" class="btn-secondary" id="exportCsvBtn">Export CSV</button>
+            </div>
+          </div>
+
+          <div class="table-scroll" id="tradesTab">
+            <table>
+              <thead>
+                <tr>
+                  <th data-sort="PREV_DATE">Prev Date</th>
+                  <th data-sort="TRADE_DATE">Trade Date</th>
+                  <th data-sort="SYMBOL">Symbol</th>
+                  <th data-sort="PREV_GAIN_PCT" class="num">Prev Gain %</th>
+                  <th data-sort="PREV_CLOSE" class="num">Prev Close</th>
+                  <th data-sort="NEXT_OPEN" class="num">Next Open</th>
+                  <th data-sort="NEXT_LOW" class="num">Next Low</th>
+                  <th data-sort="NEXT_CLOSE" class="num">Next Close</th>
+                  <th data-sort="NEXT_OPEN_PCT" class="num">Open %</th>
+                  <th data-sort="NEXT_LOW_PCT" class="num">Low %</th>
+                  <th data-sort="NEXT_CLOSE_PCT" class="num">Close %</th>
+                  <th>Outcome</th>
+                </tr>
+              </thead>
+              <tbody id="tradesBody"></tbody>
+            </table>
+          </div>
+
+          <div class="table-scroll hidden" id="dailyTab">
+            <table>
+              <thead>
+                <tr>
+                  <th>Prev Date</th>
+                  <th>Trade Date</th>
+                  <th class="num">Top Gainers</th>
+                  <th class="num">Red Open &ge;1%</th>
+                  <th class="num" id="dailyTargetCol">Closed &le; -3%</th>
+                  <th class="num" id="dailySevereCol">Closed &le; -4%</th>
+                  <th class="num">Hit Rate %</th>
+                </tr>
+              </thead>
+              <tbody id="dailyBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
