@@ -1,5 +1,6 @@
 const state = {
   mode: "cached",
+  currentDataset: null,
   signals: [],
   dailySummary: [],
   summary: null,
@@ -7,6 +8,13 @@ const state = {
   sortAsc: false,
   dailyChart: null,
   outcomeChart: null,
+  modalTrade: null,
+  modalCandles: [],
+  liveCandles: [],
+  liveInterval: "15m",
+  chartMode: "ohlc",
+  ohlcLwChart: null,
+  liveLwChart: null,
 };
 
 const els = {
@@ -33,6 +41,22 @@ const els = {
   tradesTab: document.getElementById("tradesTab"),
   dailyTab: document.getElementById("dailyTab"),
   tradesActions: document.getElementById("tradesActions"),
+  chartModal: document.getElementById("chartModal"),
+  modalBackdrop: document.getElementById("modalBackdrop"),
+  modalCloseBtn: document.getElementById("modalCloseBtn"),
+  modalTitle: document.getElementById("modalTitle"),
+  modalSub: document.getElementById("modalSub"),
+  modalMetrics: document.getElementById("modalMetrics"),
+  chartModeToggle: document.getElementById("chartModeToggle"),
+  ohlcPane: document.getElementById("ohlcPane"),
+  livePane: document.getElementById("livePane"),
+  ohlcChartContainer: document.getElementById("ohlcChartContainer"),
+  ohlcTooltip: document.getElementById("ohlcTooltip"),
+  liveChartContainer: document.getElementById("liveChartContainer"),
+  liveTooltip: document.getElementById("liveTooltip"),
+  liveIntervalToggle: document.getElementById("liveIntervalToggle"),
+  livePriceBadge: document.getElementById("livePriceBadge"),
+  tvExternalLink: document.getElementById("tvExternalLink"),
 };
 
 async function init() {
@@ -86,10 +110,46 @@ function bindEvents() {
       renderTradesTable();
     });
   });
+
+  els.modalCloseBtn.addEventListener("click", closeChartModal);
+  els.modalBackdrop.addEventListener("click", closeChartModal);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !els.chartModal.classList.contains("hidden")) {
+      closeChartModal();
+    }
+  });
+
+  els.chartModeToggle.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      els.chartModeToggle.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.chartMode = btn.dataset.chartMode;
+      els.ohlcPane.classList.toggle("hidden", state.chartMode !== "ohlc");
+      els.livePane.classList.toggle("hidden", state.chartMode !== "live");
+      if (state.chartMode === "live" && state.modalTrade) {
+        loadLiveChart(state.modalTrade.SYMBOL);
+      } else if (state.chartMode === "ohlc") {
+        requestAnimationFrame(() =>
+          renderLightweightChart("ohlc", state.modalCandles, state.modalTrade, true)
+        );
+      }
+    });
+  });
+
+  els.liveIntervalToggle.querySelectorAll(".seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      els.liveIntervalToggle.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.liveInterval = btn.dataset.interval;
+      if (state.modalTrade) {
+        loadLiveChart(state.modalTrade.SYMBOL);
+      }
+    });
+  });
 }
 
 async function loadDatasets(preferFile = null) {
-  const res = await fetch("/api/datasets");
+  const res = await fetch("api/datasets");
   const data = await res.json();
   els.csvSelect.innerHTML = "";
 
@@ -123,7 +183,7 @@ async function runSimulation() {
   };
 
   try {
-    const res = await fetch("/api/simulate", {
+    const res = await fetch("api/simulate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -133,6 +193,7 @@ async function runSimulation() {
       throw new Error(data.error || "Simulation failed.");
     }
 
+    state.currentDataset = data.dataset;
     state.summary = data.summary;
     state.dailySummary = data.daily_summary || [];
     state.signals = data.signals || [];
@@ -279,7 +340,7 @@ function getFilteredSignals() {
 function renderTradesTable() {
   const rows = getFilteredSignals();
   els.tradesBody.innerHTML = rows
-    .map((r) => {
+    .map((r, idx) => {
       const badge = r.HIT_SEVERE_CLOSE_DROP
         ? `<span class="badge badge-severe">Hit &le; -${state.summary.severe_close_drop_pct}%</span>`
         : r.HIT_MIN_CLOSE_DROP
@@ -287,7 +348,7 @@ function renderTradesTable() {
         : `<span class="badge badge-miss">Missed</span>`;
 
       return `
-        <tr>
+        <tr data-row-idx="${idx}" title="Click to view OHLC & Live chart for ${r.SYMBOL}">
           <td>${r.PREV_DATE}</td>
           <td>${r.TRADE_DATE}</td>
           <td><strong>${r.SYMBOL}</strong></td>
@@ -304,6 +365,13 @@ function renderTradesTable() {
       `;
     })
     .join("");
+
+  els.tradesBody.querySelectorAll("tr").forEach((tr) => {
+    tr.addEventListener("click", () => {
+      const trade = rows[Number(tr.dataset.rowIdx)];
+      if (trade) openChartModal(trade);
+    });
+  });
 }
 
 function renderDailyTable() {
@@ -372,6 +440,252 @@ function showError(msg) {
 
 function hideError() {
   els.errorBanner.classList.add("hidden");
+}
+
+async function openChartModal(trade) {
+  state.modalTrade = trade;
+  els.modalTitle.textContent = `NSE: ${trade.SYMBOL}`;
+  els.modalSub.textContent = `Top Gainer on ${trade.PREV_DATE} \u2192 Red Open on ${trade.TRADE_DATE}`;
+
+  els.modalMetrics.innerHTML = `
+    <div class="metric-chip"><span>Prev Gain</span><strong class="pos">${fmtPct(trade.PREV_GAIN_PCT)}</strong></div>
+    <div class="metric-chip"><span>Prev Close</span><strong>${trade.PREV_CLOSE.toFixed(2)}</strong></div>
+    <div class="metric-chip"><span>Open</span><strong class="neg">${trade.NEXT_OPEN.toFixed(2)} (${fmtPct(trade.NEXT_OPEN_PCT)})</strong></div>
+    <div class="metric-chip"><span>Intraday Low</span><strong class="${trade.NEXT_LOW_PCT < 0 ? "neg" : "pos"}">${trade.NEXT_LOW.toFixed(2)} (${fmtPct(trade.NEXT_LOW_PCT)})</strong></div>
+    <div class="metric-chip"><span>Close</span><strong class="${trade.NEXT_CLOSE_PCT < 0 ? "neg" : "pos"}">${trade.NEXT_CLOSE.toFixed(2)} (${fmtPct(trade.NEXT_CLOSE_PCT)})</strong></div>
+  `;
+
+  els.chartModal.classList.remove("hidden");
+  els.ohlcTooltip.classList.add("hidden");
+  els.liveTooltip.classList.add("hidden");
+  els.tvExternalLink.href = `https://www.tradingview.com/chart/?symbol=NSE%3A${encodeURIComponent(trade.SYMBOL)}`;
+
+  if (state.chartMode === "live") {
+    loadLiveChart(trade.SYMBOL);
+  }
+
+  try {
+    const qs = new URLSearchParams({
+      symbol: trade.SYMBOL,
+      csv_file: state.currentDataset || els.csvSelect.value,
+      trade_date: trade.TRADE_DATE,
+      before: "25",
+      after: "5",
+    });
+    const res = await fetch(`api/stock-history?${qs.toString()}`);
+    const data = await res.json();
+    state.modalCandles = data.candles || [];
+    if (state.chartMode === "ohlc") {
+      requestAnimationFrame(() =>
+        renderLightweightChart("ohlc", state.modalCandles, state.modalTrade, true)
+      );
+    }
+  } catch (err) {
+    console.error("Failed to load stock history:", err);
+  }
+}
+
+function closeChartModal() {
+  els.chartModal.classList.add("hidden");
+  if (state.ohlcLwChart) {
+    state.ohlcLwChart.remove();
+    state.ohlcLwChart = null;
+  }
+  if (state.liveLwChart) {
+    state.liveLwChart.remove();
+    state.liveLwChart = null;
+  }
+}
+
+async function loadLiveChart(symbol) {
+  els.livePriceBadge.textContent = "Loading live data...";
+  try {
+    const qs = new URLSearchParams({
+      symbol,
+      interval: state.liveInterval,
+    });
+    const res = await fetch(`api/live-chart?${qs.toString()}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Live chart unavailable");
+    state.liveCandles = data.candles || [];
+    els.livePriceBadge.textContent = data.market_price
+      ? `LTP: ₹${Number(data.market_price).toFixed(2)} (${state.liveInterval})`
+      : `${state.liveInterval} (${state.liveCandles.length} bars)`;
+    requestAnimationFrame(() =>
+      renderLightweightChart("live", state.liveCandles, state.modalTrade, false)
+    );
+  } catch (err) {
+    els.livePriceBadge.textContent = `Unavailable: ${err.message}`;
+    state.liveCandles = [];
+  }
+}
+
+function renderLightweightChart(kind, candles, trade, isBacktest) {
+  if (typeof LightweightCharts === "undefined") return;
+  const container = kind === "ohlc" ? els.ohlcChartContainer : els.liveChartContainer;
+  const tooltipEl = kind === "ohlc" ? els.ohlcTooltip : els.liveTooltip;
+  if (!container || !candles.length || !trade) return;
+
+  if (kind === "ohlc" && state.ohlcLwChart) {
+    state.ohlcLwChart.remove();
+    state.ohlcLwChart = null;
+  }
+  if (kind === "live" && state.liveLwChart) {
+    state.liveLwChart.remove();
+    state.liveLwChart = null;
+  }
+
+  const rect = container.getBoundingClientRect();
+  const isIntraday = !isBacktest && state.liveInterval !== "1d";
+
+  const chart = LightweightCharts.createChart(container, {
+    width: rect.width || 900,
+    height: rect.height || 400,
+    layout: {
+      background: { color: "#0d131f" },
+      textColor: "#8b9bb4",
+    },
+    grid: {
+      vertLines: { color: "rgba(38, 49, 71, 0.55)" },
+      horzLines: { color: "rgba(38, 49, 71, 0.55)" },
+    },
+    crosshair: {
+      mode: LightweightCharts.CrosshairMode.Normal,
+    },
+    rightPriceScale: {
+      borderColor: "#263147",
+    },
+    timeScale: {
+      borderColor: "#263147",
+      timeVisible: isIntraday,
+      secondsVisible: false,
+    },
+  });
+
+  if (kind === "ohlc") state.ohlcLwChart = chart;
+  else state.liveLwChart = chart;
+
+  const candleSeries = chart.addCandlestickSeries({
+    upColor: "#10b981",
+    downColor: "#ef4444",
+    borderUpColor: "#10b981",
+    borderDownColor: "#ef4444",
+    wickUpColor: "#10b981",
+    wickDownColor: "#ef4444",
+  });
+
+  const volumeSeries = chart.addHistogramSeries({
+    priceFormat: { type: "volume" },
+    priceScaleId: "",
+  });
+  volumeSeries.priceScale().applyOptions({
+    scaleMargins: { top: 0.82, bottom: 0 },
+  });
+
+  const seenTimes = new Set();
+  const candleData = [];
+  const volumeData = [];
+  const byTime = new Map();
+
+  for (const c of candles) {
+    const t = isIntraday ? c.TIME : c.DATE;
+    if (seenTimes.has(t)) continue;
+    seenTimes.add(t);
+
+    const isUp = c.CLOSE_PRICE >= c.OPEN_PRICE;
+    candleData.push({
+      time: t,
+      open: c.OPEN_PRICE,
+      high: c.HIGH_PRICE,
+      low: c.LOW_PRICE,
+      close: c.CLOSE_PRICE,
+    });
+    volumeData.push({
+      time: t,
+      value: c.TTL_TRD_QNTY || 0,
+      color: isUp ? "rgba(16, 185, 129, 0.35)" : "rgba(239, 68, 68, 0.35)",
+    });
+    byTime.set(t, c);
+  }
+
+  candleSeries.setData(candleData);
+  volumeSeries.setData(volumeData);
+
+  if (isBacktest) {
+    const target1 = trade.PREV_CLOSE * (1 - state.summary.min_close_drop_pct / 100);
+    const target2 = trade.PREV_CLOSE * (1 - state.summary.severe_close_drop_pct / 100);
+
+    candleSeries.createPriceLine({
+      price: trade.PREV_CLOSE,
+      color: "#94a3b8",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: "Prev Close",
+    });
+    candleSeries.createPriceLine({
+      price: target1,
+      color: "#f59e0b",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: `-${state.summary.min_close_drop_pct}%`,
+    });
+    candleSeries.createPriceLine({
+      price: target2,
+      color: "#ef4444",
+      lineWidth: 1,
+      lineStyle: LightweightCharts.LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: `-${state.summary.severe_close_drop_pct}%`,
+    });
+
+    const markers = [];
+    if (byTime.has(trade.PREV_DATE)) {
+      markers.push({
+        time: trade.PREV_DATE,
+        position: "aboveBar",
+        color: "#10b981",
+        shape: "arrowUp",
+        text: "Top Gainer",
+      });
+    }
+    if (byTime.has(trade.TRADE_DATE)) {
+      markers.push({
+        time: trade.TRADE_DATE,
+        position: "aboveBar",
+        color: "#ef4444",
+        shape: "arrowDown",
+        text: "Red Open",
+      });
+    }
+    if (markers.length) {
+      candleSeries.setMarkers(markers);
+    }
+  }
+
+  chart.timeScale().fitContent();
+
+  chart.subscribeCrosshairMove((param) => {
+    if (!param || !param.time) {
+      tooltipEl.classList.add("hidden");
+      return;
+    }
+    const raw = byTime.get(param.time);
+    if (!raw) {
+      tooltipEl.classList.add("hidden");
+      return;
+    }
+    tooltipEl.classList.remove("hidden");
+    tooltipEl.innerHTML = `
+      <strong>${raw.DATE}</strong> &nbsp;
+      O: ${raw.OPEN_PRICE.toFixed(2)} &nbsp;
+      H: ${raw.HIGH_PRICE.toFixed(2)} &nbsp;
+      L: ${raw.LOW_PRICE.toFixed(2)} &nbsp;
+      C: ${raw.CLOSE_PRICE.toFixed(2)} &nbsp;
+      Vol: ${Number(raw.TTL_TRD_QNTY || 0).toLocaleString()}
+    `;
+  });
 }
 
 init();
